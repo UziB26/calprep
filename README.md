@@ -1,39 +1,79 @@
 # Calendar-to-Prep (`calprep`)
 
-A lightweight, production-grade local web app that turns upcoming calendar meetings into concrete, prioritized preparation checklists — powered by **Spark by Elenjical (`ornith-1.5-35b`)** as the primary focal LLM, with seamless provider-agnostic fallback to OpenAI, Gemini, and Groq.
+**Turn upcoming meetings into concrete, prioritized preparation checklists — automatically.**
 
-## Features
+Powered by **Spark by Elenjical (`ornith-1.5-35b`)** as the primary focal AI engine (with drop-in fallback to OpenAI, Gemini, or Groq), `calprep` runs locally on your machine, monitors your Outlook or private calendar in the background, and schedules actionable prep checklists *before* meetings happen.
 
-- **Spark-First Provider Layer**: Auto-detects Spark by Elenjical (`ej_*` keys, `ELENJICAL_API_KEY`/`SPARK_API_KEY`, Spark URLs, or `ornith*`/`elenjical/` models), enables SSE streaming by default, and injects `X-Elenjical-*` telemetry headers (`calprep:plan-meetings`, `calprep:daily-brief`, `calprep:healthcheck`).
-- **Deterministic `.ics` Ingestion**: Upload or paste `.ics` calendars with `RRULE` recurrence expansion, Teams/Zoom/Google Meet join-link extraction, and automatic filtering of solo/noise blocks (Lunch, Focus Time, OOO, declined invitations).
-- **Outlook / Private Calendar Auto-Sync Agent**: Connect a private `.ics` / `webcal://` subscription link (Outlook Web, Google Calendar, or Apple Calendar) to monitor your calendar in the background with conditional HTTP caching (`ETag`), incremental change detection (zero LLM calls when a meeting simply moves time or hasn't changed), automatic removal of cancelled events, and a **Sync Now** trigger.
-- **Deterministic Date-Offset Scheduling**: Never lets the LLM guess calendar dates. Customize global and per-category prep lead times (`Same Morning`, `1 Day Before`, `2 Days Before`, `Off`) plus automatic weekend-to-Friday shifting. Updating preferences reschedules all uncompleted tasks instantaneously with zero extra LLM calls.
-- **Zero-Build Fast UI**: Responsive light/dark Vanilla HTML/CSS/JS frontend with Today / Tomorrow / This Week / Calendar Events tabs, Spark 3-line Morning Focus Brief, built-in **Load Demo Week** button, and Markdown / reminder `.ics` export.
-- **Typer CLI**: Run the web app (`ui`), process `.ics` files headlessly (`import-ics`), or verify connectivity (`doctor`).
+---
 
-## Quick Start
+## What It Does
+
+- **Monitors your calendar automatically**: Connect a private Outlook, Google, or Apple `.ics` / `webcal://` link once — or import any `.ics` file manually. A quiet background monitor checks for changes on your chosen schedule.
+- **Saves AI calls with smart change detection**:
+  - **New meeting** or **updated agenda** → Spark generates 2–4 specific action items, talking points, priority, and estimated prep time for *only* that meeting.
+  - **Meeting moved to a new day/time** → Prep tasks automatically reschedule with **zero extra AI calls**.
+  - **Meeting cancelled** → Stale tasks are removed automatically while completed items stay checked off.
+  - **Clutter auto-filtered** → Lunch, Focus Time, Out of Office, and declined invites are skipped before touching the LLM.
+- **You control *when* prep appears**: Pick a global lead time (`Same Morning`, `1 Day Before`, `2 Days Before`, `Off`) and override lead times per meeting category (e.g. *Client Meetings: 2 days before*, *Standups: same morning*). Weekend prep automatically shifts back to Friday.
+- **Fast, zero-build executive UI**: At-a-glance daily stats strip, interactive sub-checklists inside every prep card, 3-line **Spark Focus Brief** with one-click copy, direct Teams/Zoom/Meet join links, light/dark theme, and Markdown / reminder `.ics` exports.
+
+---
+
+## 60-Second Demo Setup
+
+Requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
+git clone https://github.com/UziB26/calprep.git
 cd calprep
 cp .env.example .env
-# Add your SPARK_API_KEY (or ELENJICAL_API_KEY / LLM_API_KEY) to .env
+# Add your SPARK_API_KEY (or ELENJICAL_API_KEY) to .env
 
-# Verify SQLite, .ics parsing, and Spark connectivity
+# 1. Verify database, calendar parser, and Spark connectivity
 uv run python cli.py doctor
 
-# Launch the local web app (opens http://127.0.0.1:8085)
+# 2. Launch the local web app (auto-opens http://127.0.0.1:8085)
 uv run python cli.py ui
 ```
 
-## Headless CLI Mode
+Once open:
+1. Click **Load Demo Week** to immediately see 6 realistic consulting & engineering meetings turned into interactive prep checklists (with the Lunch block filtered out automatically).
+2. Click **Generate Brief** for Spark's 3-line morning focus note.
+3. Open **Settings** to adjust lead times and watch tasks reschedule instantaneously with zero extra LLM calls.
+
+---
+
+## Connecting Your Outlook Calendar (Auto-Sync)
+
+1. In **Outlook Web**, go to **Settings → Calendar → Shared calendars → Publish a calendar** and copy the **ICS** link.
+2. In `calprep`, click **Connect Outlook** in the top bar (or open **Settings**).
+3. Paste the link, pick your check interval (e.g. every 15 minutes), and click **Save & Sync Now**.
+
+> **Enterprise Note (Phase 2 Ready):** If your corporate Microsoft 365 tenant disables published ICS links, `app/calendar_ingest.py` already includes the `OutlookGraphProvider` read-only interface ready to wire into the same incremental sync engine via Microsoft Graph OAuth (`Calendars.Read`).
+
+---
+
+## CLI Commands
 
 ```bash
-uv run python cli.py import-ics path/to/calendar.ics --offset-days 1 --out-md todo.md --out-ics reminders.ics
+# Launch web UI
+uv run python cli.py ui --port 8085
+
+# Monitor an Outlook / private calendar link continuously from the terminal
+uv run python cli.py sync --feed-url "https://outlook.office365.com/.../reachcalendar.ics" --watch --interval 15
+
+# Headless one-off .ics import + Markdown & reminder .ics export
+uv run python cli.py import-ics calendar.ics --offset-days 1 --out-md todo.md --out-ics reminders.ics
+
+# Health & connectivity diagnostics
+uv run python cli.py doctor
 ```
 
-## Development & Tests
+---
+
+## Development & Verification
 
 ```bash
-uv run pytest
+uv run pytest -v
 uv run ruff check .
 ```

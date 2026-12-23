@@ -42,6 +42,13 @@ class RawCalendarEvent(BaseModel):
     noise_reason: str | None = None
 
 
+class ChecklistItem(BaseModel):
+    """Individual checkable action item inside a meeting prep task."""
+
+    text: str
+    done: bool = False
+
+
 class PrepTask(BaseModel):
     """Actionable prep, meeting, or follow-up item shown on the user's task board."""
 
@@ -58,6 +65,8 @@ class PrepTask(BaseModel):
     is_pinned: bool = False
     meeting_category: MeetingCategory | None = None
     meeting_url: str | None = None
+    checklist_items: list[ChecklistItem] = Field(default_factory=list)
+    talking_points: list[str] = Field(default_factory=list)
 
 
 class GeneratedMeetingPlan(BaseModel):

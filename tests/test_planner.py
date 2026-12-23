@@ -199,6 +199,12 @@ def test_fastapi_demo_import_toggle_brief_and_exports(tmp_path: Path) -> None:
     assert demo_data["filtered_noise_events"] == 1
     assert demo_data["generated_tasks"] > 0
 
+    # Toggle a subtask inside a prep card via REST endpoint
+    prep_task = next(t for t in db.get_tasks() if t.task_type == "prep" and t.checklist_items)
+    sub_res = client.post(f"/api/tasks/{prep_task.id}/subtasks/0/toggle")
+    assert sub_res.status_code == 200
+    assert sub_res.json()["checklist_items"][0]["done"] is True
+
     # Toggle a task (including recurring UID containing :: and @)
     tasks = db.get_tasks()
     target_id = tasks[0].id

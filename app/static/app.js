@@ -245,6 +245,29 @@ async function toggleTask(taskId) {
   await fetchState();
 }
 
+async function toggleSubtask(taskId, index) {
+  const encoded = taskId.split("/").map(encodeURIComponent).join("/");
+  const res = await fetch(`/api/tasks/${encoded}/subtasks/${index}/toggle`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    showToast("Could not update checklist item.");
+    return;
+  }
+  await fetchState();
+}
+
+async function copyBrief() {
+  const text = appState?.latest_brief?.content;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Morning brief copied to clipboard.");
+  } catch {
+    showToast("Could not access clipboard.");
+  }
+}
+
 async function loadDemoWeek() {
   const btn = document.getElementById("btn-demo");
   const prevLabel = btn.textContent;
@@ -418,8 +441,59 @@ function renderAll() {
   document.getElementById("count-events").textContent = String(appState.events.length);
 
   renderSyncControls();
+  renderStats();
   renderBrief(appState.latest_brief);
   renderBoard();
+}
+
+function renderStats() {
+  if (!appState) return;
+  const todayTasks = appState.tasks.today || [];
+  const overdueTasks = appState.tasks.overdue || [];
+
+  const todayPrep = [...overdueTasks.filter((t) => !t.is_completed && t.task_type === "prep"), ...todayTasks.filter((t) => t.task_type === "prep")];
+  const prepDone = todayPrep.filter((t) => t.is_completed).length;
+  const prepRemainingMins = todayPrep
+    .filter((t) => !t.is_completed)
+    .reduce((acc, t) => acc + (t.estimated_minutes || 0), 0);
+
+  document.getElementById("stat-prep-value").textContent = `${prepDone} / ${todayPrep.length}`;
+  document.getElementById("stat-prep-sub").textContent =
+    todayPrep.length === 0
+      ? "No prep due today"
+      : prepRemainingMins === 0
+      ? "All prepped for today"
+      : `~${prepRemainingMins}m remaining`;
+
+  const todayMeetings = todayTasks.filter((t) => t.task_type === "meeting");
+  const nextMeeting = todayMeetings.find((t) => !t.is_completed);
+  document.getElementById("stat-meetings-value").textContent = String(todayMeetings.length);
+  document.getElementById("stat-meetings-sub").textContent = nextMeeting
+    ? `Next: ${nextMeeting.due_time_label}`
+    : todayMeetings.length > 0
+    ? "All meetings wrapped"
+    : "Open execution day";
+
+  const noiseEvents = (appState.events || []).filter((e) => e.is_noise);
+  document.getElementById("stat-noise-value").textContent = String(noiseEvents.length);
+  document.getElementById("stat-noise-sub").textContent =
+    noiseEvents.length > 0
+      ? "Skipped (0 AI tokens used)"
+      : "Lunch, Focus & OOO auto-skipped";
+
+  const sync = appState.sync || {};
+  if (sync.enabled) {
+    document.getElementById("stat-sync-value").textContent = `Every ${sync.interval_minutes}m`;
+    document.getElementById("stat-sync-sub").textContent = sync.last_sync_at
+      ? `Checked ${formatRelativeTime(sync.last_sync_at)}`
+      : "Background monitor active";
+  } else if (sync.feed_configured) {
+    document.getElementById("stat-sync-value").textContent = "Paused";
+    document.getElementById("stat-sync-sub").textContent = "Click Sync Now anytime";
+  } else {
+    document.getElementById("stat-sync-value").textContent = "Manual";
+    document.getElementById("stat-sync-sub").textContent = "Connect Outlook in Settings";
+  }
 }
 
 function renderSyncControls() {
@@ -488,17 +562,58 @@ function renderSyncStatusBox() {
 function renderBrief(briefObj) {
   const body = document.getElementById("brief-body");
   const meta = document.getElementById("brief-meta");
+  const copyBtn = document.getElementById("btn-copy-brief");
   if (!briefObj || !briefObj.content) {
     meta.textContent = "3-line daily readiness note";
+    copyBtn.classList.add("hidden");
     body.innerHTML = `<p class="brief-placeholder">Click <strong>Generate Brief</strong> for a crisp 3-line summary of what needs prep today for upcoming meetings.</p>`;
     return;
   }
+  copyBtn.classList.remove("hidden");
   meta.textContent = `${briefObj.brief_date} · ${briefObj.model}`;
   const lines = briefObj.content
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
   body.innerHTML = `<ul class="brief-lines">${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`;
+}
+
+function renderInteractivePrepBody(task) {
+  const summaryLine = (task.details || "").split("\n")[0]?.trim() || "";
+  const items = Array.isArray(task.checklist_items) ? task.checklist_items : [];
+  const talkingPoints = Array.isArray(task.talking_points) ? task.talking_points : [];
+
+  if (items.length === 0) {
+    return renderDetailsHtml(task.details);
+  }
+
+  let html = "";
+  if (summaryLine) {
+    html += `<p>${escapeHtml(summaryLine)}</p>`;
+  }
+  html += `<div class="details-subhead">Action items</div>`;
+  html += `<div class="subtask-list">${items
+    .map(
+      (item, idx) => `
+      <label class="subtask-item ${item.done ? "done" : ""}">
+        <input
+          type="checkbox"
+          class="subtask-check"
+          data-task-id="${escapeHtml(task.id)}"
+          data-sub-index="${idx}"
+          ${item.done ? "checked" : ""}
+        />
+        <span>${escapeHtml(item.text)}</span>
+      </label>
+    `
+    )
+    .join("")}</div>`;
+
+  if (talkingPoints.length > 0) {
+    html += `<div class="details-subhead">Talking points</div>`;
+    html += `<ul>${talkingPoints.map((pt) => `<li>${escapeHtml(pt)}</li>`).join("")}</ul>`;
+  }
+  return html;
 }
 
 function renderTaskCard(task) {
@@ -514,10 +629,21 @@ function renderTaskCard(task) {
       ? `<span class="badge badge-high">High priority</span>`
       : `<span class="badge badge-neutral">${escapeHtml(task.priority)}</span>`;
 
+  const items = Array.isArray(task.checklist_items) ? task.checklist_items : [];
+  const doneCount = items.filter((i) => i.done).length;
+  const progressBadge =
+    isPrep && items.length > 0
+      ? `<span class="badge badge-progress ${doneCount === items.length ? "all-done" : ""}">${
+          doneCount === items.length ? "All prepped ✓" : `${doneCount}/${items.length} done`
+        }</span>`
+      : "";
+
   const joinBtn =
     !isPrep && task.meeting_url
       ? `<a class="join-link" href="${escapeHtml(task.meeting_url)}" target="_blank" rel="noopener noreferrer">Join call ↗</a>`
       : "";
+
+  const bodyHtml = isPrep ? renderInteractivePrepBody(task) : renderDetailsHtml(task.details);
 
   return `
     <article class="task-card ${isPrep ? "prep" : "meeting"} ${task.is_completed ? "completed" : ""}">
@@ -535,10 +661,11 @@ function renderTaskCard(task) {
         </div>
         <div class="task-badges">
           <span class="badge ${badgeClass}">${escapeHtml(primaryLabel)}</span>
+          ${progressBadge}
           ${priorityBadge}
           ${catLabel ? `<span class="badge badge-neutral">${escapeHtml(catLabel)}</span>` : ""}
         </div>
-        <div class="task-details">${renderDetailsHtml(task.details)}</div>
+        <div class="task-details">${bodyHtml}</div>
       </div>
     </article>
   `;
@@ -697,6 +824,15 @@ function renderBoard() {
     });
   });
 
+  root.querySelectorAll(".subtask-check").forEach((cb) => {
+    cb.addEventListener("change", (e) => {
+      toggleSubtask(
+        e.target.getAttribute("data-task-id"),
+        Number(e.target.getAttribute("data-sub-index"))
+      );
+    });
+  });
+
   // Bind empty-state shortcut buttons
   root.querySelectorAll("[data-action='demo']").forEach((b) => b.addEventListener("click", loadDemoWeek));
   root.querySelectorAll("[data-action='import']").forEach((b) => b.addEventListener("click", openImportModal));
@@ -776,6 +912,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-save-sync").addEventListener("click", saveSyncConfig);
   document.getElementById("btn-demo").addEventListener("click", loadDemoWeek);
   document.getElementById("btn-brief").addEventListener("click", generateBrief);
+  document.getElementById("btn-copy-brief").addEventListener("click", copyBrief);
   document.getElementById("notice-close").addEventListener("click", () => showNotice(""));
 
   // Import modal events

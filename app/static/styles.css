@@ -352,6 +352,118 @@ body {
   padding: 0 4px;
 }
 
+/* At-a-glance Summary Stats Strip */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.stat-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stat-card.stat-prep {
+  border-top: 3px solid var(--accent);
+}
+
+.stat-card.stat-meeting {
+  border-top: 3px solid var(--meeting);
+}
+
+.stat-card.stat-noise {
+  border-top: 3px solid var(--success);
+}
+
+.stat-card.stat-sync {
+  border-top: 3px solid var(--spark-text);
+}
+
+.stat-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.stat-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Interactive Sub-Checklists inside Prep Cards */
+.subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 10px;
+}
+
+.subtask-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.subtask-item:hover {
+  filter: brightness(0.97);
+}
+
+.subtask-item input[type="checkbox"] {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.subtask-item.done {
+  opacity: 0.6;
+}
+
+.subtask-item.done span {
+  text-decoration: line-through;
+}
+
+.badge-progress {
+  background: var(--surface-subtle);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.badge-progress.all-done {
+  background: rgba(5, 150, 105, 0.14);
+  color: var(--success);
+  border-color: rgba(5, 150, 105, 0.3);
+}
+
 /* Spark Brief Card */
 .brief-card {
   background: var(--surface);
@@ -898,6 +1010,12 @@ input[type="range"] {
   font-size: 13px;
   font-weight: 600;
   box-shadow: var(--shadow-md);
+}
+
+@media (max-width: 820px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 640px) {

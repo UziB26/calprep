@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from app.config import Settings
 from app.llm_client import AsyncLLMClient
 from app.schemas import (
+    ChecklistItem,
     GeneratedMeetingPlan,
     MeetingCategory,
     PrepTask,
@@ -169,6 +170,8 @@ def build_tasks_for_event(
                 is_pinned=False,
                 meeting_category=plan.meeting_category,
                 meeting_url=event.meeting_url,
+                checklist_items=[ChecklistItem(text=item, done=False) for item in plan.prep_items],
+                talking_points=list(plan.talking_points),
             )
         )
 
@@ -199,6 +202,8 @@ def build_tasks_for_event(
                 is_pinned=False,
                 meeting_category=plan.meeting_category,
                 meeting_url=event.meeting_url,
+                checklist_items=[ChecklistItem(text=item, done=False) for item in plan.prep_items],
+                talking_points=list(plan.talking_points),
             )
         )
 

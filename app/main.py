@@ -243,6 +243,16 @@ def create_app(
         )
         return await _ingest_and_plan(demo_ics, clear_existing=True)
 
+    @app.post("/api/tasks/{task_id:path}/subtasks/{index}/toggle", response_model=PrepTask)
+    async def toggle_subtask(task_id: str, index: int) -> PrepTask:
+        try:
+            updated = database.toggle_subtask(task_id, index)
+        except IndexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Task not found: {task_id}")
+        return updated
+
     @app.post("/api/tasks/{task_id:path}/toggle", response_model=PrepTask)
     async def toggle_task(task_id: str) -> PrepTask:
         updated = database.toggle_task(task_id)

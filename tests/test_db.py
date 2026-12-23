@@ -7,7 +7,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.db import Database
-from app.schemas import GeneratedMeetingPlan, PrepTask, RawCalendarEvent, UserPreferences
+from app.schemas import (
+    ChecklistItem,
+    GeneratedMeetingPlan,
+    PrepTask,
+    RawCalendarEvent,
+    UserPreferences,
+)
 
 TZ = ZoneInfo("Africa/Johannesburg")
 
@@ -112,3 +118,61 @@ def test_preferences_and_brief_persistence(tmp_path: Path) -> None:
     assert saved_brief is not None
     assert saved_brief["model"] == "ornith-1.5-35b"
     assert "Line 2" in saved_brief["content"]
+
+
+def test_subtask_checklist_persistence_and_auto_complete(tmp_path: Path) -> None:
+    db = Database(tmp_path / "subtasks.db")
+    ev = RawCalendarEvent(
+        uid="evt-sub-1",
+        title="Client Steering Committee",
+        start_dt=datetime(2026, 6, 12, 10, 0, tzinfo=TZ),
+        end_dt=datetime(2026, 6, 12, 11, 0, tzinfo=TZ),
+    )
+    db.upsert_events([ev])
+
+    task = PrepTask(
+        id="prep::evt-sub-1",
+        event_uid="evt-sub-1",
+        task_type="prep",
+        title="Prep: Client Steering Committee",
+        details="Prepare Q3 numbers.",
+        due_date=date(2026, 6, 11),
+        due_time_label="Prep for tomorrow · 10:00",
+        priority="high",
+        estimated_minutes=25,
+        checklist_items=[
+            ChecklistItem(text="Check Q3 burn rate"),
+            ChecklistItem(text="Draft risk slide"),
+        ],
+        talking_points=["Confirm pilot sign-off"],
+    )
+    db.upsert_tasks([task])
+
+    # Toggle first sub-item -> task still incomplete
+    after_one = db.toggle_subtask("prep::evt-sub-1", 0)
+    assert after_one is not None
+    assert after_one.checklist_items[0].done is True
+    assert after_one.checklist_items[1].done is False
+    assert after_one.is_completed is False
+
+    # Rescheduling preserves checked sub-item state!
+    moved = task.model_copy(update={"due_date": date(2026, 6, 10)})
+    db.sync_rescheduled_tasks([moved])
+    after_move = db.get_task("prep::evt-sub-1")
+    assert after_move is not None
+    assert after_move.due_date == date(2026, 6, 10)
+    assert after_move.checklist_items[0].done is True
+    assert after_move.checklist_items[1].done is False
+
+    # Toggle second sub-item -> all done auto-completes parent task
+    after_two = db.toggle_subtask("prep::evt-sub-1", 1)
+    assert after_two is not None
+    assert after_two.is_completed is True
+
+    # Uncheck first sub-item -> parent task becomes incomplete again
+    after_uncheck = db.toggle_subtask("prep::evt-sub-1", 0)
+    assert after_uncheck is not None
+    assert after_uncheck.is_completed is False
+    assert after_uncheck.checklist_items[0].done is False
+    assert after_uncheck.checklist_items[1].done is True
+

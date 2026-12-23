@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from app.schemas import (
+    ChecklistItem,
     GeneratedMeetingPlan,
     PrepTask,
     RawCalendarEvent,
@@ -134,6 +135,19 @@ class Database:
             if "schedule_hash" not in existing_cols:
                 conn.execute(
                     "ALTER TABLE events ADD COLUMN schedule_hash TEXT NOT NULL DEFAULT ''"
+                )
+
+            task_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(prep_tasks)").fetchall()
+            }
+            if "checklist_json" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE prep_tasks ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "talking_points_json" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE prep_tasks "
+                    "ADD COLUMN talking_points_json TEXT NOT NULL DEFAULT '[]'"
                 )
 
     def health_check(self) -> bool:
@@ -329,21 +343,82 @@ class Database:
     # ------------------------------------------------------------------
     # Prep Tasks
     # ------------------------------------------------------------------
+    @staticmethod
+    def _merge_checklist(
+        new_items: list[ChecklistItem],
+        existing_json: str | None,
+        task_completed: bool,
+    ) -> str:
+        done_by_text: dict[str, bool] = {}
+        if existing_json:
+            try:
+                for entry in json.loads(existing_json):
+                    if isinstance(entry, dict) and "text" in entry:
+                        done_by_text[str(entry["text"])] = bool(entry.get("done", False))
+            except json.JSONDecodeError:
+                pass
+        merged = [
+            {
+                "text": item.text,
+                "done": True
+                if task_completed
+                else done_by_text.get(item.text, item.done),
+            }
+            for item in new_items
+        ]
+        return json.dumps(merged)
+
     def upsert_tasks(self, tasks: list[PrepTask], preserve_state: bool = True) -> None:
         now = _utc_now_iso()
         with self._connect() as conn:
-            existing_states: dict[str, tuple[int, int]] = {}
+            existing_states: dict[str, tuple[int, int, str]] = {}
             if preserve_state:
-                for row in conn.execute("SELECT id, is_completed, is_pinned FROM prep_tasks"):
-                    existing_states[row["id"]] = (row["is_completed"], row["is_pinned"])
+                for row in conn.execute(
+                    "SELECT id, is_completed, is_pinned, checklist_json FROM prep_tasks"
+                ):
+                    existing_states[row["id"]] = (
+                        row["is_completed"],
+                        row["is_pinned"],
+                        row["checklist_json"],
+                    )
+
+            rows_to_write = []
+            for t in tasks:
+                if t.id in existing_states:
+                    is_comp, is_pin, prev_cl = existing_states[t.id]
+                    cl_json = self._merge_checklist(t.checklist_items, prev_cl, bool(is_comp))
+                else:
+                    is_comp = int(t.is_completed)
+                    is_pin = int(t.is_pinned)
+                    cl_json = json.dumps([item.model_dump() for item in t.checklist_items])
+                rows_to_write.append(
+                    (
+                        t.id,
+                        t.event_uid,
+                        t.task_type,
+                        t.title,
+                        t.details,
+                        t.due_date.isoformat(),
+                        t.due_time_label,
+                        t.priority,
+                        t.estimated_minutes,
+                        is_comp,
+                        is_pin,
+                        t.meeting_category,
+                        t.meeting_url,
+                        cl_json,
+                        json.dumps(t.talking_points),
+                        now,
+                    )
+                )
 
             conn.executemany(
                 """
                 INSERT INTO prep_tasks (
                     id, event_uid, task_type, title, details, due_date, due_time_label,
                     priority, estimated_minutes, is_completed, is_pinned,
-                    meeting_category, meeting_url, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    meeting_category, meeting_url, checklist_json, talking_points_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     event_uid = excluded.event_uid,
                     task_type = excluded.task_type,
@@ -357,29 +432,11 @@ class Database:
                     is_pinned = excluded.is_pinned,
                     meeting_category = excluded.meeting_category,
                     meeting_url = excluded.meeting_url,
+                    checklist_json = excluded.checklist_json,
+                    talking_points_json = excluded.talking_points_json,
                     updated_at = excluded.updated_at
                 """,
-                [
-                    (
-                        t.id,
-                        t.event_uid,
-                        t.task_type,
-                        t.title,
-                        t.details,
-                        t.due_date.isoformat(),
-                        t.due_time_label,
-                        t.priority,
-                        t.estimated_minutes,
-                        existing_states[t.id][0]
-                        if t.id in existing_states
-                        else int(t.is_completed),
-                        existing_states[t.id][1] if t.id in existing_states else int(t.is_pinned),
-                        t.meeting_category,
-                        t.meeting_url,
-                        now,
-                    )
-                    for t in tasks
-                ],
+                rows_to_write,
             )
 
     def sync_rescheduled_tasks(self, new_tasks: list[PrepTask]) -> list[PrepTask]:
@@ -389,6 +446,7 @@ class Database:
             existing_rows = conn.execute("SELECT * FROM prep_tasks").fetchall()
             completed_ids = {r["id"] for r in existing_rows if r["is_completed"]}
             pinned_ids = {r["id"] for r in existing_rows if r["is_pinned"]}
+            prev_checklists = {r["id"]: r["checklist_json"] for r in existing_rows}
 
             # Remove all uncompleted tasks so toggled-off prep/meeting tasks disappear cleanly
             conn.execute("DELETE FROM prep_tasks WHERE is_completed = 0")
@@ -398,13 +456,17 @@ class Database:
                     # Leave completed tasks untouched
                     continue
                 is_pinned = 1 if task.id in pinned_ids else int(task.is_pinned)
+                cl_json = self._merge_checklist(
+                    task.checklist_items, prev_checklists.get(task.id), False
+                )
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO prep_tasks (
                         id, event_uid, task_type, title, details, due_date, due_time_label,
                         priority, estimated_minutes, is_completed, is_pinned,
-                        meeting_category, meeting_url, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        meeting_category, meeting_url, checklist_json, talking_points_json,
+                        updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task.id,
@@ -420,6 +482,8 @@ class Database:
                         is_pinned,
                         task.meeting_category,
                         task.meeting_url,
+                        cl_json,
+                        json.dumps(task.talking_points),
                         now,
                     ),
                 )
@@ -449,14 +513,48 @@ class Database:
         now = _utc_now_iso()
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT is_completed FROM prep_tasks WHERE id = ?", (task_id,)
+                "SELECT is_completed, checklist_json FROM prep_tasks WHERE id = ?",
+                (task_id,),
             ).fetchone()
             if not row:
                 return None
             new_state = 0 if row["is_completed"] else 1
+            items = json.loads(row["checklist_json"] or "[]")
+            if items:
+                for item in items:
+                    item["done"] = bool(new_state)
             conn.execute(
-                "UPDATE prep_tasks SET is_completed = ?, updated_at = ? WHERE id = ?",
-                (new_state, now, task_id),
+                """
+                UPDATE prep_tasks
+                SET is_completed = ?, checklist_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_state, json.dumps(items), now, task_id),
+            )
+        return self.get_task(task_id)
+
+    def toggle_subtask(self, task_id: str, index: int) -> PrepTask | None:
+        """Toggle a single sub-checklist item; auto-completes parent task when all are checked."""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT checklist_json FROM prep_tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if not row:
+                return None
+            items = json.loads(row["checklist_json"] or "[]")
+            if index < 0 or index >= len(items):
+                raise IndexError(f"Checklist index {index} out of range for task {task_id}")
+            items[index]["done"] = not bool(items[index].get("done", False))
+            all_done = int(all(bool(i.get("done", False)) for i in items))
+            conn.execute(
+                """
+                UPDATE prep_tasks
+                SET checklist_json = ?, is_completed = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(items), all_done, now, task_id),
             )
         return self.get_task(task_id)
 
@@ -477,6 +575,8 @@ class Database:
 
     @staticmethod
     def _row_to_task(row: sqlite3.Row) -> PrepTask:
+        raw_cl = json.loads(row["checklist_json"] or "[]")
+        raw_tp = json.loads(row["talking_points_json"] or "[]")
         return PrepTask(
             id=row["id"],
             event_uid=row["event_uid"],
@@ -491,6 +591,8 @@ class Database:
             is_pinned=bool(row["is_pinned"]),
             meeting_category=row["meeting_category"],
             meeting_url=row["meeting_url"],
+            checklist_items=[ChecklistItem.model_validate(item) for item in raw_cl],
+            talking_points=[str(tp) for tp in raw_tp],
         )
 
     # ------------------------------------------------------------------

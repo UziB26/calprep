@@ -57,6 +57,30 @@
       <button class="notice-close" id="notice-close" type="button" aria-label="Dismiss">×</button>
     </div>
 
+    <!-- At-a-glance Summary Strip -->
+    <section class="stats-grid" aria-label="Daily overview">
+      <div class="stat-card stat-prep">
+        <span class="stat-label">Prep Today</span>
+        <strong class="stat-value" id="stat-prep-value">0 / 0</strong>
+        <span class="stat-sub" id="stat-prep-sub">No prep due today</span>
+      </div>
+      <div class="stat-card stat-meeting">
+        <span class="stat-label">Meetings Today</span>
+        <strong class="stat-value" id="stat-meetings-value">0</strong>
+        <span class="stat-sub" id="stat-meetings-sub">Clear calendar</span>
+      </div>
+      <div class="stat-card stat-noise">
+        <span class="stat-label">Clutter Filtered</span>
+        <strong class="stat-value" id="stat-noise-value">0</strong>
+        <span class="stat-sub" id="stat-noise-sub">Non-meetings skipped</span>
+      </div>
+      <div class="stat-card stat-sync">
+        <span class="stat-label">Calendar Monitor</span>
+        <strong class="stat-value" id="stat-sync-value">Manual</strong>
+        <span class="stat-sub" id="stat-sync-sub">Connect Outlook in Settings</span>
+      </div>
+    </section>
+
     <!-- Spark Morning Focus Brief -->
     <section class="brief-card" aria-label="Morning Focus Brief">
       <div class="brief-header">
@@ -65,6 +89,7 @@
           <span class="brief-meta" id="brief-meta">3-line daily readiness note</span>
         </div>
         <div class="brief-actions">
+          <button class="btn btn-sm btn-ghost hidden" id="btn-copy-brief" type="button">Copy Brief</button>
           <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Export .md</a>
           <a class="btn btn-sm btn-ghost" href="/api/export/ics" download>Export .ics</a>
           <button class="btn btn-sm btn-accent" id="btn-brief" type="button">
