@@ -23,6 +23,8 @@ from app.db import Database
 from app.exporter import export_tasks_to_ics, export_tasks_to_markdown
 from app.llm_client import AsyncLLMClient
 from app.planner import generate_meeting_plans, reschedule_all_tasks
+from app.schemas import SyncConfig
+from app.sync_engine import CalendarSyncEngine, mask_feed_url, normalize_feed_url
 
 cli = typer.Typer(
     name="calprep",
@@ -184,6 +186,81 @@ def import_ics(
         out_ics.parent.mkdir(parents=True, exist_ok=True)
         out_ics.write_text(ics_str, encoding="utf-8")
         console.print(f"[green]✓ Wrote reminder .ics to {out_ics}[/green]")
+
+
+@cli.command()
+def sync(
+    feed_url: Annotated[
+        str | None,
+        typer.Option(
+            "--feed-url",
+            help="Outlook/Google private .ics link (saved for future syncs).",
+        ),
+    ] = None,
+    watch: Annotated[
+        bool,
+        typer.Option("--watch", help="Keep monitoring the calendar on an interval."),
+    ] = False,
+    interval: Annotated[
+        int,
+        typer.Option("--interval", help="Polling interval in minutes when --watch is set."),
+    ] = 15,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Ignore ETag cache and re-parse the feed."),
+    ] = False,
+) -> None:
+    """Sync from a private calendar link (Outlook/Google/Apple ICS) once or continuously."""
+    settings = Settings()
+    db = Database(settings.DATABASE_PATH)
+
+    if feed_url:
+        try:
+            normalized = normalize_feed_url(feed_url)
+        except ValueError as exc:
+            console.print(f"[red]Invalid calendar link:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        db.save_sync_config(
+            SyncConfig(
+                feed_url=normalized,
+                auto_sync_enabled=True,
+                sync_interval_minutes=max(1, min(1440, interval)),
+            )
+        )
+
+    async def _run_sync() -> None:
+        client = AsyncLLMClient(settings)
+        engine = CalendarSyncEngine(settings=settings, db=db, llm_client=client)
+        cfg = engine.get_config()
+        if not cfg.feed_url:
+            console.print(
+                "[yellow]No calendar link configured.[/yellow] Pass --feed-url "
+                "or set CALENDAR_FEED_URL in .env."
+            )
+            raise typer.Exit(code=1)
+
+        try:
+            while True:
+                console.print(f"Checking [cyan]{mask_feed_url(cfg.feed_url)}[/cyan]...")
+                result = await engine.sync_once(force=force)
+                if result.status == "error":
+                    console.print(f"[red]Sync failed:[/red] {result.error}")
+                else:
+                    console.print(
+                        f"[green]✓ {result.summary}[/green] "
+                        f"(AI calls: {result.llm_calls})"
+                    )
+                if not watch:
+                    break
+                console.print(f"Next check in {interval} minute(s). Press Ctrl+C to stop.")
+                await asyncio.sleep(max(60, interval * 60))
+        finally:
+            await client.close()
+
+    try:
+        asyncio.run(_run_sync())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Calendar monitor stopped.[/yellow]")
 
 
 @cli.command()

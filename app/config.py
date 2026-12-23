@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     DATABASE_PATH: Path = Path("./data/calprep.db")
     DEFAULT_TIMEZONE: str = "Africa/Johannesburg"
 
+    # Optional private calendar feed auto-sync defaults (e.g. Outlook ICS link)
+    CALENDAR_FEED_URL: str = ""
+    AUTO_SYNC_ENABLED: bool = False
+    SYNC_INTERVAL_MINUTES: int = 15
+
     def _raw_base_url(self) -> str:
         return (self.LLM_BASE_URL or self.ELENJICAL_API_URL).strip()
 

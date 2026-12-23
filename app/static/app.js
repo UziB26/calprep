@@ -21,6 +21,8 @@ const EDITABLE_CATEGORIES = [
 let appState = null;
 let activeTab = "today";
 let toastTimer = null;
+let lastKnownSyncAt = null;
+let pollIntervalHandle = null;
 
 // ---------------------------------------------------------------------------
 // Theme Management
@@ -68,6 +70,16 @@ function showNotice(message) {
   }
   text.textContent = message;
   banner.classList.remove("hidden");
+}
+
+function formatRelativeTime(isoString) {
+  if (!isoString) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoString).getTime()) / 1000));
+  if (diffSec < 45) return "just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ago`;
 }
 
 function formatIsoDate(isoDate) {
@@ -129,7 +141,98 @@ async function fetchState() {
   const res = await fetch("/api/state");
   if (!res.ok) throw new Error("Failed to load application state.");
   appState = await res.json();
+  if (appState.sync && appState.sync.last_sync_at) {
+    lastKnownSyncAt = appState.sync.last_sync_at;
+  }
   renderAll();
+}
+
+async function triggerSyncNow() {
+  if (!appState || !appState.sync || !appState.sync.feed_configured) {
+    openSettingsDrawer();
+    const urlInput = document.getElementById("sync-feed-url");
+    if (urlInput) urlInput.focus();
+    return;
+  }
+  const btn = document.getElementById("btn-sync-now");
+  const label = document.getElementById("sync-btn-label");
+  btn.disabled = true;
+  label.textContent = "Syncing…";
+  try {
+    const res = await fetch("/api/sync/now", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Sync failed");
+    await fetchState();
+    if (data.status === "error") {
+      showNotice(`Calendar sync error: ${data.error}`);
+    } else {
+      showToast(data.summary);
+      if (data.notice) showNotice(data.notice);
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+    renderSyncControls();
+  }
+}
+
+async function saveSyncConfig() {
+  const btn = document.getElementById("btn-save-sync");
+  const feedUrl = document.getElementById("sync-feed-url").value.trim();
+  const autoEnabled = document.getElementById("sync-auto-enabled").checked;
+  const intervalMins = Number(document.getElementById("sync-interval").value);
+
+  btn.disabled = true;
+  btn.textContent = feedUrl ? "Syncing…" : "Saving…";
+  try {
+    const res = await fetch("/api/sync/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        feed_url: feedUrl,
+        auto_sync_enabled: autoEnabled,
+        sync_interval_minutes: intervalMins,
+        sync_immediately: Boolean(feedUrl),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not save calendar link");
+    await fetchState();
+    renderSyncStatusBox();
+    if (data.status === "error") {
+      showToast(`Sync failed: ${data.error}`);
+    } else {
+      showToast(data.summary);
+      if (data.notice) showNotice(data.notice);
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save & Sync Now";
+  }
+}
+
+async function pollBackgroundSync() {
+  if (!appState || !appState.sync || !appState.sync.enabled) return;
+  try {
+    const res = await fetch("/api/sync/status");
+    if (!res.ok) return;
+    const sync = await res.json();
+    if (sync.last_sync_at && sync.last_sync_at !== lastKnownSyncAt) {
+      lastKnownSyncAt = sync.last_sync_at;
+      await fetchState();
+      if (sync.status === "ok" && sync.last_summary && !sync.last_summary.startsWith("Up to date")) {
+        showToast(`Auto-sync: ${sync.last_summary}`);
+      }
+    } else {
+      appState.sync = sync;
+      renderSyncControls();
+    }
+  } catch {
+    // Ignore transient background poll errors
+  }
 }
 
 async function toggleTask(taskId) {
@@ -314,8 +417,72 @@ function renderAll() {
   document.getElementById("count-week").textContent = String(weekCount);
   document.getElementById("count-events").textContent = String(appState.events.length);
 
+  renderSyncControls();
   renderBrief(appState.latest_brief);
   renderBoard();
+}
+
+function renderSyncControls() {
+  if (!appState || !appState.sync) return;
+  const sync = appState.sync;
+  const dot = document.getElementById("sync-dot");
+  const label = document.getElementById("sync-btn-label");
+  const sub = document.getElementById("sync-subtitle");
+  const btn = document.getElementById("btn-sync-now");
+
+  dot.classList.remove("active", "error");
+  sub.classList.remove("error");
+
+  if (!sync.feed_configured) {
+    label.textContent = "Connect Outlook";
+    btn.title = "Add your Outlook or private .ics calendar link for automatic monitoring";
+    sub.classList.add("hidden");
+    return;
+  }
+
+  if (sync.status === "error") {
+    dot.classList.add("error");
+    label.textContent = "Retry Sync";
+    sub.classList.add("error");
+    sub.textContent = `· Sync error (${sync.last_error || "check link"})`;
+    sub.classList.remove("hidden");
+  } else if (sync.enabled) {
+    dot.classList.add("active");
+    label.textContent = `Sync Now (${sync.interval_minutes}m)`;
+    const ago = sync.last_sync_at ? `Checked ${formatRelativeTime(sync.last_sync_at)}` : "Monitoring";
+    const summaryPart = sync.last_summary ? ` · ${sync.last_summary}` : "";
+    sub.textContent = `· Auto-sync on · ${ago}${summaryPart}`;
+    sub.classList.remove("hidden");
+  } else {
+    label.textContent = "Sync Now";
+    sub.textContent = sync.last_sync_at
+      ? `· Last synced ${formatRelativeTime(sync.last_sync_at)}`
+      : "· Auto-sync paused";
+    sub.classList.remove("hidden");
+  }
+
+  btn.title = sync.masked_feed_url
+    ? `Monitoring ${sync.masked_feed_url} — click to sync now`
+    : "Click to sync calendar now";
+}
+
+function renderSyncStatusBox() {
+  const box = document.getElementById("sync-status-box");
+  if (!appState || !appState.sync || !appState.sync.feed_configured) {
+    box.classList.add("hidden");
+    return;
+  }
+  const sync = appState.sync;
+  box.classList.remove("hidden", "error");
+  if (sync.status === "error") {
+    box.classList.add("error");
+    box.textContent = `Error: ${sync.last_error || "Unable to fetch calendar feed."}`;
+  } else {
+    const when = sync.last_sync_at ? formatRelativeTime(sync.last_sync_at) : "not synced yet";
+    box.textContent = `${sync.masked_feed_url} · Last check: ${when}${
+      sync.last_summary ? ` · ${sync.last_summary}` : ""
+    }`;
+  }
 }
 
 function renderBrief(briefObj) {
@@ -549,6 +716,22 @@ function closeImportModal() {
 function openSettingsDrawer() {
   if (!appState) return;
   const prefs = appState.preferences;
+  const syncCfg = appState.sync_config || {
+    feed_url: "",
+    auto_sync_enabled: false,
+    sync_interval_minutes: 15,
+  };
+
+  document.getElementById("sync-feed-url").value = syncCfg.feed_url || "";
+  document.getElementById("sync-auto-enabled").checked = Boolean(
+    syncCfg.auto_sync_enabled || !syncCfg.feed_url
+  );
+  const intervalSelect = document.getElementById("sync-interval");
+  const validIntervals = ["5", "15", "30", "60"];
+  intervalSelect.value = validIntervals.includes(String(syncCfg.sync_interval_minutes))
+    ? String(syncCfg.sync_interval_minutes)
+    : "15";
+  renderSyncStatusBox();
 
   document.getElementById("pref-global-offset").value = String(prefs.global_prep_offset_days);
   document.getElementById("pref-days-ahead").value = String(prefs.days_ahead);
@@ -589,6 +772,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initTheme();
 
   document.getElementById("btn-theme").addEventListener("click", toggleTheme);
+  document.getElementById("btn-sync-now").addEventListener("click", triggerSyncNow);
+  document.getElementById("btn-save-sync").addEventListener("click", saveSyncConfig);
   document.getElementById("btn-demo").addEventListener("click", loadDemoWeek);
   document.getElementById("btn-brief").addEventListener("click", generateBrief);
   document.getElementById("notice-close").addEventListener("click", () => showNotice(""));
@@ -642,4 +827,5 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   fetchState().catch((err) => showNotice(`Failed to connect to calprep API: ${err.message}`));
+  pollIntervalHandle = setInterval(pollBackgroundSync, 20000);
 });

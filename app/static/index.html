@@ -13,7 +13,10 @@
         <div class="brand-mark" aria-hidden="true">CP</div>
         <div>
           <h1 class="brand-title">Calendar-to-Prep</h1>
-          <p class="brand-subtitle" id="today-label">Loading date…</p>
+          <p class="brand-subtitle">
+            <span id="today-label">Loading date…</span>
+            <span id="sync-subtitle" class="sync-subtitle hidden"></span>
+          </p>
         </div>
       </div>
 
@@ -22,6 +25,11 @@
           <span class="status-dot" id="provider-dot"></span>
           <span id="provider-text">Spark · ornith-1.5-35b</span>
         </div>
+
+        <button class="btn btn-sync" id="btn-sync-now" type="button" title="Connect or sync your Outlook calendar">
+          <span class="sync-dot" id="sync-dot"></span>
+          <span id="sync-btn-label">Connect Outlook</span>
+        </button>
 
         <button class="btn btn-secondary" id="btn-demo" type="button">
           Load Demo Week
@@ -143,6 +151,49 @@
       </div>
 
       <form id="settings-form" class="drawer-body">
+        <div class="sync-panel">
+          <h3 class="section-label">Outlook / Private Calendar Auto-Sync</h3>
+          <p class="helper-text">
+            Paste a private read-only <code>.ics</code> link so <strong>calprep</strong> automatically monitors your calendar and updates your prep list.
+            <br />
+            <em>Outlook Web:</em> Settings → Calendar → Shared calendars → Publish a calendar → Copy ICS link.
+          </p>
+
+          <div class="field-group">
+            <label for="sync-feed-url">Private Calendar Link (.ics or webcal://)</label>
+            <input
+              type="url"
+              id="sync-feed-url"
+              placeholder="https://outlook.office365.com/owa/calendar/.../reachcalendar.ics"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="sync-row">
+            <label class="checkbox-row sync-toggle">
+              <input type="checkbox" id="sync-auto-enabled" />
+              <span>Auto-monitor in background</span>
+            </label>
+            <select id="sync-interval" aria-label="Sync interval">
+              <option value="5">Every 5 min</option>
+              <option value="15" selected>Every 15 min</option>
+              <option value="30">Every 30 min</option>
+              <option value="60">Every 60 min</option>
+            </select>
+          </div>
+
+          <div class="sync-status-box hidden" id="sync-status-box"></div>
+
+          <div class="sync-panel-actions">
+            <button class="btn btn-sm btn-primary" id="btn-save-sync" type="button">
+              Save &amp; Sync Now
+            </button>
+          </div>
+        </div>
+
+        <hr class="sep" />
+
+        <h3 class="section-label">Prep Timing Rules</h3>
         <div class="field-group">
           <label for="pref-global-offset">Default Prep Lead Time</label>
           <select id="pref-global-offset">

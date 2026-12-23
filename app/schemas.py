@@ -19,7 +19,8 @@ MeetingCategory = Literal[
 
 PriorityLevel = Literal["high", "medium", "low"]
 TaskType = Literal["prep", "meeting", "followup"]
-CalendarSource = Literal["ics", "outlook_graph", "google_calendar"]
+CalendarSource = Literal["ics", "ics_feed", "outlook_graph", "google_calendar"]
+SyncStateLabel = Literal["idle", "syncing", "ok", "not_modified", "error"]
 
 
 class RawCalendarEvent(BaseModel):
@@ -106,6 +107,57 @@ class TaskGroups(BaseModel):
     later_this_week: list[PrepTask] = Field(default_factory=list)
 
 
+class SyncConfig(BaseModel):
+    """User configuration for background private calendar monitoring."""
+
+    feed_url: str = ""
+    auto_sync_enabled: bool = False
+    sync_interval_minutes: int = Field(default=15, ge=1, le=1440)
+
+
+class SyncConfigUpdateRequest(SyncConfig):
+    """Request payload for PUT /api/sync/config."""
+
+    sync_immediately: bool = True
+
+
+class SyncStatus(BaseModel):
+    """Live background monitor status surfaced to the UI."""
+
+    enabled: bool = False
+    feed_configured: bool = False
+    masked_feed_url: str = ""
+    interval_minutes: int = 15
+    status: SyncStateLabel = "idle"
+    last_sync_at: str | None = None
+    next_sync_at: str | None = None
+    last_summary: str = ""
+    last_error: str | None = None
+    added_count: int = 0
+    updated_count: int = 0
+    rescheduled_count: int = 0
+    removed_count: int = 0
+    llm_calls: int = 0
+
+
+class SyncResultResponse(BaseModel):
+    """Response payload returned after a manual or scheduled calendar sync."""
+
+    status: SyncStateLabel
+    summary: str
+    added: int = 0
+    updated: int = 0
+    rescheduled: int = 0
+    removed: int = 0
+    unchanged: int = 0
+    filtered_noise: int = 0
+    llm_calls: int = 0
+    llm_used: bool = False
+    notice: str | None = None
+    error: str | None = None
+    sync: SyncStatus
+
+
 class AppStateResponse(BaseModel):
     """Full state payload for GET /api/state."""
 
@@ -116,6 +168,8 @@ class AppStateResponse(BaseModel):
     plans: dict[str, GeneratedMeetingPlan]
     tasks: TaskGroups
     latest_brief: dict[str, str] | None = None
+    sync: SyncStatus = Field(default_factory=SyncStatus)
+    sync_config: SyncConfig = Field(default_factory=SyncConfig)
 
 
 class IcsPasteRequest(BaseModel):

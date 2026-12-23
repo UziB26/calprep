@@ -7,7 +7,13 @@ import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from app.schemas import GeneratedMeetingPlan, PrepTask, RawCalendarEvent, UserPreferences
+from app.schemas import (
+    GeneratedMeetingPlan,
+    PrepTask,
+    RawCalendarEvent,
+    SyncConfig,
+    UserPreferences,
+)
 
 
 def _utc_now_iso() -> str:
@@ -97,8 +103,38 @@ class Database:
                     model TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS sync_config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    feed_url TEXT NOT NULL DEFAULT '',
+                    auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+                    sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sync_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    status TEXT NOT NULL DEFAULT 'idle',
+                    last_sync_at TEXT,
+                    last_summary TEXT NOT NULL DEFAULT '',
+                    last_error TEXT,
+                    etag TEXT,
+                    last_modified TEXT,
+                    counts_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            # Lightweight idempotent migrations for existing local SQLite databases
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()
+            }
+            if "content_hash" not in existing_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+            if "schedule_hash" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE events ADD COLUMN schedule_hash TEXT NOT NULL DEFAULT ''"
+                )
 
     def health_check(self) -> bool:
         with self._connect() as conn:
@@ -163,6 +199,40 @@ class Database:
                     for ev in events
                 ],
             )
+
+    def get_event_hashes(
+        self, source: str | None = None
+    ) -> dict[str, tuple[str, str]]:
+        """Return {uid: (content_hash, schedule_hash)} for change detection."""
+        with self._connect() as conn:
+            if source:
+                rows = conn.execute(
+                    "SELECT uid, content_hash, schedule_hash FROM events WHERE source = ?",
+                    (source,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT uid, content_hash, schedule_hash FROM events"
+                ).fetchall()
+        return {r["uid"]: (r["content_hash"], r["schedule_hash"]) for r in rows}
+
+    def update_event_hashes(self, hashes: dict[str, tuple[str, str]]) -> None:
+        if not hashes:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                "UPDATE events SET content_hash = ?, schedule_hash = ? WHERE uid = ?",
+                [(ch, sh, uid) for uid, (ch, sh) in hashes.items()],
+            )
+
+    def delete_events(self, uids: list[str]) -> int:
+        """Delete removed/cancelled events (cascades to their plans and prep tasks)."""
+        if not uids:
+            return 0
+        with self._connect() as conn:
+            placeholders = ",".join("?" for _ in uids)
+            cur = conn.execute(f"DELETE FROM events WHERE uid IN ({placeholders})", uids)
+            return cur.rowcount
 
     def get_events(self) -> list[RawCalendarEvent]:
         with self._connect() as conn:
@@ -488,3 +558,121 @@ class Database:
             "model": row["model"],
             "created_at": row["created_at"],
         }
+
+    # ------------------------------------------------------------------
+    # Background Sync Config & State
+    # ------------------------------------------------------------------
+    def get_sync_config(
+        self,
+        *,
+        default_feed_url: str = "",
+        default_auto_sync: bool = False,
+        default_interval_minutes: int = 15,
+    ) -> SyncConfig:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM sync_config WHERE id = 1").fetchone()
+        if not row:
+            url = default_feed_url.strip()
+            return SyncConfig(
+                feed_url=url,
+                auto_sync_enabled=bool(default_auto_sync or url),
+                sync_interval_minutes=max(1, min(1440, default_interval_minutes)),
+            )
+        return SyncConfig(
+            feed_url=row["feed_url"],
+            auto_sync_enabled=bool(row["auto_sync_enabled"]),
+            sync_interval_minutes=row["sync_interval_minutes"],
+        )
+
+    def save_sync_config(self, config: SyncConfig) -> SyncConfig:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            prev = conn.execute("SELECT feed_url FROM sync_config WHERE id = 1").fetchone()
+            conn.execute(
+                """
+                INSERT INTO sync_config (
+                    id, feed_url, auto_sync_enabled, sync_interval_minutes, updated_at
+                ) VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    feed_url = excluded.feed_url,
+                    auto_sync_enabled = excluded.auto_sync_enabled,
+                    sync_interval_minutes = excluded.sync_interval_minutes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    config.feed_url.strip(),
+                    int(config.auto_sync_enabled),
+                    config.sync_interval_minutes,
+                    now,
+                ),
+            )
+            # Reset HTTP ETag/Last-Modified cache whenever the feed URL changes
+            if not prev or prev["feed_url"].strip() != config.feed_url.strip():
+                conn.execute(
+                    "UPDATE sync_state SET etag = NULL, last_modified = NULL WHERE id = 1"
+                )
+        return config
+
+    def get_sync_state(self) -> dict[str, object]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM sync_state WHERE id = 1").fetchone()
+        if not row:
+            return {
+                "status": "idle",
+                "last_sync_at": None,
+                "last_summary": "",
+                "last_error": None,
+                "etag": None,
+                "last_modified": None,
+                "counts": {},
+            }
+        return {
+            "status": row["status"],
+            "last_sync_at": row["last_sync_at"],
+            "last_summary": row["last_summary"],
+            "last_error": row["last_error"],
+            "etag": row["etag"],
+            "last_modified": row["last_modified"],
+            "counts": json.loads(row["counts_json"] or "{}"),
+        }
+
+    def save_sync_state(
+        self,
+        *,
+        status: str,
+        last_sync_at: str | None = None,
+        last_summary: str = "",
+        last_error: str | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        counts: dict[str, int] | None = None,
+    ) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sync_state (
+                    id, status, last_sync_at, last_summary, last_error,
+                    etag, last_modified, counts_json, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    last_sync_at = COALESCE(excluded.last_sync_at, sync_state.last_sync_at),
+                    last_summary = excluded.last_summary,
+                    last_error = excluded.last_error,
+                    etag = COALESCE(excluded.etag, sync_state.etag),
+                    last_modified = COALESCE(excluded.last_modified, sync_state.last_modified),
+                    counts_json = excluded.counts_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    status,
+                    last_sync_at,
+                    last_summary,
+                    last_error,
+                    etag,
+                    last_modified,
+                    json.dumps(counts or {}),
+                    now,
+                ),
+            )

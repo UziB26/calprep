@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -29,8 +32,13 @@ from app.schemas import (
     ImportResultResponse,
     PrepTask,
     ProviderInfo,
+    SyncConfig,
+    SyncConfigUpdateRequest,
+    SyncResultResponse,
+    SyncStatus,
     UserPreferences,
 )
+from app.sync_engine import CalendarMonitor, CalendarSyncEngine, normalize_feed_url
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -56,11 +64,30 @@ def create_app(
     settings: Settings | None = None,
     db: Database | None = None,
     llm_client: AsyncLLMClient | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    enable_monitor: bool = True,
 ) -> FastAPI:
     """Create and configure the Calendar-to-Prep FastAPI application."""
     cfg = settings or get_settings()
     database = db or Database(cfg.DATABASE_PATH)
     client = llm_client or AsyncLLMClient(cfg)
+    sync_engine = CalendarSyncEngine(
+        settings=cfg,
+        db=database,
+        llm_client=client,
+        http_client=http_client,
+    )
+    monitor = CalendarMonitor(sync_engine)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if enable_monitor:
+            monitor.start()
+        try:
+            yield
+        finally:
+            if enable_monitor:
+                await monitor.stop()
 
     app = FastAPI(
         title="Calendar-to-Prep (calprep)",
@@ -68,11 +95,14 @@ def create_app(
         description=(
             "Turn upcoming meetings into concrete, prioritized prep checklists powered by Spark."
         ),
+        lifespan=lifespan,
     )
 
     app.state.settings = cfg
     app.state.db = database
     app.state.llm_client = client
+    app.state.sync_engine = sync_engine
+    app.state.monitor = monitor
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -113,6 +143,8 @@ def create_app(
             plans=plans,
             tasks=grouped,
             latest_brief=latest_brief,
+            sync=sync_engine.get_status(),
+            sync_config=sync_engine.get_config(),
         )
 
     async def _ingest_and_plan(
@@ -234,6 +266,55 @@ def create_app(
         rescheduled = reschedule_all_tasks(events, plans, saved_prefs)
         database.sync_rescheduled_tasks(rescheduled)
         return await get_state()
+
+    @app.get("/api/sync/status", response_model=SyncStatus)
+    async def get_sync_status() -> SyncStatus:
+        return sync_engine.get_status()
+
+    @app.put("/api/sync/config", response_model=SyncResultResponse)
+    async def update_sync_config(payload: SyncConfigUpdateRequest) -> SyncResultResponse:
+        feed_url = payload.feed_url.strip()
+        if feed_url:
+            try:
+                feed_url = normalize_feed_url(feed_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        saved = database.save_sync_config(
+            SyncConfig(
+                feed_url=feed_url,
+                auto_sync_enabled=payload.auto_sync_enabled and bool(feed_url),
+                sync_interval_minutes=payload.sync_interval_minutes,
+            )
+        )
+        monitor.notify_config_changed()
+
+        if payload.sync_immediately and saved.feed_url:
+            return await sync_engine.sync_once(force=True)
+
+        summary = (
+            f"Auto-sync enabled (every {saved.sync_interval_minutes} min)"
+            if saved.auto_sync_enabled
+            else "Auto-sync paused"
+        )
+        return SyncResultResponse(
+            status="idle",
+            summary=summary,
+            sync=sync_engine.get_status(),
+        )
+
+    @app.post("/api/sync/now", response_model=SyncResultResponse)
+    async def sync_now(force: bool = False) -> SyncResultResponse:
+        cfg_sync = sync_engine.get_config()
+        if not cfg_sync.feed_url.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No private calendar link configured. "
+                    "Add your Outlook ICS link in Settings."
+                ),
+            )
+        return await sync_engine.sync_once(force=force)
 
     @app.post("/api/brief", response_model=DailyBriefResponse)
     async def create_daily_brief(payload: BriefRequest | None = None) -> DailyBriefResponse:

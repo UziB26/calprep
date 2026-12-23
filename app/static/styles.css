@@ -127,6 +127,86 @@ body {
   margin: 0;
   font-size: 12px;
   color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-subtitle {
+  color: var(--success);
+  font-weight: 500;
+}
+
+.sync-subtitle.error {
+  color: var(--danger);
+}
+
+.btn-sync {
+  background: var(--surface-subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.btn-sync:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.sync-dot.active {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.2);
+}
+
+.sync-dot.error {
+  background: var(--danger);
+}
+
+.sync-panel {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 13px 14px;
+}
+
+.sync-row {
+  display: grid;
+  grid-template-columns: 1fr 130px;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sync-toggle {
+  margin-top: 0;
+}
+
+.sync-status-box {
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+
+.sync-status-box.error {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: transparent;
+}
+
+.sync-panel-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .topbar-actions {
@@ -727,7 +807,8 @@ body {
 }
 
 textarea,
-select {
+select,
+input[type="url"] {
   width: 100%;
   padding: 9px 11px;
   border-radius: var(--radius-sm);
