@@ -1,0 +1,39 @@
+[project]
+name = "calprep"
+version = "0.1.0"
+description = "Calendar-to-Prep: Turn upcoming meetings into concrete, prioritized prep checklists powered by Spark by Elenjical"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.4",
+    "httpx>=0.29.0",
+    "icalendar>=7.3.3",
+    "openai>=3.76.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "python-dateutil>=4.0.0",
+    "python-multipart>=0.0.37",
+    "rich>=15.0.0",
+    "typer>=0.29.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]

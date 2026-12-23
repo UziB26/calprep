@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Calendar-to-Prep · calprep</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">CP</div>
+        <div>
+          <h1 class="brand-title">Calendar-to-Prep</h1>
+          <p class="brand-subtitle" id="today-label">Loading date…</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="provider-badge" id="provider-badge" title="Active LLM provider">
+          <span class="status-dot" id="provider-dot"></span>
+          <span id="provider-text">Spark · ornith-1.5-35b</span>
+        </div>
+
+        <button class="btn btn-secondary" id="btn-demo" type="button">
+          Load Demo Week
+        </button>
+
+        <button class="btn btn-primary" id="btn-open-import" type="button">
+          Import Calendar (.ics)
+        </button>
+
+        <button class="btn btn-ghost" id="btn-open-settings" type="button" aria-label="Settings">
+          Settings
+        </button>
+
+        <button class="btn btn-icon" id="btn-theme" type="button" title="Toggle light / dark theme" aria-label="Toggle theme">
+          ◐
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Notice banner (e.g. local fallback or import summary) -->
+    <div class="notice-banner hidden" id="notice-banner" role="status">
+      <span id="notice-text"></span>
+      <button class="notice-close" id="notice-close" type="button" aria-label="Dismiss">×</button>
+    </div>
+
+    <!-- Spark Morning Focus Brief -->
+    <section class="brief-card" aria-label="Morning Focus Brief">
+      <div class="brief-header">
+        <div class="brief-title-wrap">
+          <span class="spark-pill">Spark Focus Brief</span>
+          <span class="brief-meta" id="brief-meta">3-line daily readiness note</span>
+        </div>
+        <div class="brief-actions">
+          <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Export .md</a>
+          <a class="btn btn-sm btn-ghost" href="/api/export/ics" download>Export .ics</a>
+          <button class="btn btn-sm btn-accent" id="btn-brief" type="button">
+            Generate Brief
+          </button>
+        </div>
+      </div>
+      <div class="brief-body" id="brief-body">
+        <p class="brief-placeholder">
+          Click <strong>Generate Brief</strong> for a crisp 3-line summary of what needs prep today for upcoming meetings.
+        </p>
+      </div>
+    </section>
+
+    <!-- Main View Tabs -->
+    <nav class="tabs" role="tablist" aria-label="Schedule views">
+      <button class="tab active" role="tab" data-tab="today" aria-selected="true">
+        Today <span class="tab-count" id="count-today">0</span>
+      </button>
+      <button class="tab" role="tab" data-tab="tomorrow" aria-selected="false">
+        Tomorrow <span class="tab-count" id="count-tomorrow">0</span>
+      </button>
+      <button class="tab" role="tab" data-tab="week" aria-selected="false">
+        This Week <span class="tab-count" id="count-week">0</span>
+      </button>
+      <button class="tab" role="tab" data-tab="events" aria-selected="false">
+        Calendar Events <span class="tab-count" id="count-events">0</span>
+      </button>
+    </nav>
+
+    <!-- Content Area -->
+    <section id="board-root" class="board" aria-live="polite"></section>
+  </main>
+
+  <!-- Import .ics Modal -->
+  <div class="modal-backdrop hidden" id="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="import-modal-title">Import Calendar (.ics)</h2>
+        <button class="btn btn-icon" id="btn-close-import" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="helper-text">
+          Upload an exported <code>.ics</code> file from Outlook, Google Calendar, or Apple Calendar — or paste raw iCalendar text below.
+        </p>
+
+        <label class="file-drop" for="ics-file-input">
+          <input type="file" id="ics-file-input" accept=".ics,text/calendar" />
+          <span class="file-drop-title" id="file-drop-label">Choose an .ics file or drop it here</span>
+          <span class="file-drop-sub">Recurring events (RRULE) and Teams/Zoom/Meet links are parsed automatically</span>
+        </label>
+
+        <div class="divider"><span>or paste .ics text</span></div>
+
+        <textarea
+          id="ics-textarea"
+          rows="7"
+          placeholder="BEGIN:VCALENDAR&#10;VERSION:2.0&#10;BEGIN:VEVENT&#10;SUMMARY:Client Steering Committee&#10;..."
+        ></textarea>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="ics-clear-existing" />
+          <span>Replace previously imported events</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btn-cancel-import" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btn-submit-import" type="button">
+          Import &amp; Plan with Spark
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Slide-Over Drawer -->
+  <div class="drawer-backdrop hidden" id="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <aside class="drawer">
+      <div class="drawer-header">
+        <div>
+          <h2 id="settings-title">Prep Timing &amp; Rules</h2>
+          <p class="helper-text">Changes reschedule uncompleted tasks instantly — zero extra LLM calls.</p>
+        </div>
+        <button class="btn btn-icon" id="btn-close-settings" type="button" aria-label="Close settings">×</button>
+      </div>
+
+      <form id="settings-form" class="drawer-body">
+        <div class="field-group">
+          <label for="pref-global-offset">Default Prep Lead Time</label>
+          <select id="pref-global-offset">
+            <option value="0">Same Morning (0 days before)</option>
+            <option value="1">1 Day Before (Recommended)</option>
+            <option value="2">2 Days Before</option>
+            <option value="3">3 Days Before</option>
+            <option value="-1">Off (No prep tasks)</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="pref-days-ahead">Calendar Lookahead Window: <strong id="days-ahead-val">7</strong> days</label>
+          <input type="range" id="pref-days-ahead" min="3" max="14" step="1" value="7" />
+        </div>
+
+        <div class="toggles-group">
+          <label class="checkbox-row">
+            <input type="checkbox" id="pref-skip-weekend" />
+            <span>Shift weekend prep back to Friday (e.g. Monday meeting → Friday prep)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="pref-include-meeting" />
+            <span>Show meeting-day items alongside prep tasks</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="pref-hide-solo" />
+            <span>Hide solo &amp; noise blocks (Lunch, Focus Time, OOO, declined)</span>
+          </label>
+        </div>
+
+        <hr class="sep" />
+
+        <h3 class="section-label">Per-Category Lead Time Overrides</h3>
+        <p class="helper-text">Override how far ahead prep appears for specific meeting types.</p>
+
+        <div class="category-grid" id="category-overrides"></div>
+      </form>
+
+      <div class="drawer-footer">
+        <button class="btn btn-ghost" id="btn-reset-overrides" type="button">Reset Overrides</button>
+        <button class="btn btn-primary" id="btn-save-settings" type="button">Save &amp; Reschedule</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Toast feedback -->
+  <div class="toast hidden" id="toast" role="status"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
